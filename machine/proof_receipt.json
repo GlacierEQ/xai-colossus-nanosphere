@@ -4,12 +4,12 @@
   "source_sha": "d3aecd39dfb3e8f00e4d2838b2ae1812a0701e11cea393fb078ed116d1311322",
   "proof_id": "elite-xai-colossus-nanosphere-1786335149",
   "environment": {
-    "python": "/Users/kcbflux/job-app/excellence/.venv-elite/bin/python",
-    "PYTHONPATH": "/Users/kcbflux/job-app/repos/xai-colossus-nanosphere:/Users/kcbflux/job-app/repos/xai-colossus-nanosphere/src",
+    "python": "${HOME}/job-app/excellence/.venv-elite/bin/python",
+    "PYTHONPATH": "${HOME}/job-app/repos/xai-colossus-nanosphere:${HOME}/job-app/repos/xai-colossus-nanosphere/src",
     "entry": "unittest"
   },
   "tests": [
-    "/Users/kcbflux/job-app/excellence/.venv-elite/bin/python -m unittest discover -s tests -v (x2)"
+    "${HOME}/job-app/excellence/.venv-elite/bin/python -m unittest discover -s tests -v (x2)"
   ],
   "adversarial_tests": [
     "tests/test_adversarial.py"
