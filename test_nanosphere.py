@@ -5,7 +5,6 @@ import math
 from pathlib import Path
 
 import pytest
-
 from nanosphere_model import (
     FluidBatch,
     NanofluidInputError,
@@ -19,16 +18,20 @@ from nanosphere_model import (
 from stability_model import (
     StabilitySpec,
     estimated_remaining_days_to_monitor,
-    evaluate as evaluate_stability,
     stability_status,
     stokes_settling_velocity,
+)
+from stability_model import (
+    evaluate as evaluate_stability,
 )
 from viscosity_model import (
     ViscositySpec,
     base_viscosity_at_temperature_cp,
-    evaluate as evaluate_viscosity,
     pump_penalty_pct,
     viscosity_sweep,
+)
+from viscosity_model import (
+    evaluate as evaluate_viscosity,
 )
 
 
@@ -72,7 +75,7 @@ def viscosity_spec(**overrides) -> ViscositySpec:
 def test_zero_fraction_matches_base_conductivity() -> None:
     spec = fluid_spec(volume_fraction=0.0)
 
-    assert maxwell_effective_conductivity(spec) == pytest.approx(0.613)
+    assert maxwell_effective_conductivity(spec) == pytest.approx(0.606502308, abs=5e-9)
     assert enhancement_pct(spec) == pytest.approx(0.0)
 
 
@@ -324,3 +327,75 @@ def test_viscosity_sweep_is_ordered_and_complete() -> None:
 def test_viscosity_spec_rejects_invalid_inputs(overrides, message: str) -> None:
     with pytest.raises(NanofluidInputError, match=message):
         viscosity_spec(**overrides)
+
+
+def test_pure_water_does_not_lose_particle_enhancement_with_age() -> None:
+    spec = fluid_spec(volume_fraction=0.0)
+    old = FluidBatch("old-water", spec, "2026-01-01", age_days=1000)
+    assert old.degradation_pct() == 0.0
+    assert old.effective_conductivity() == maxwell_effective_conductivity(spec)
+    assert old.needs_replacement() is False
+
+
+def test_iapws_water_viscosity_at_25_c_matches_table_8() -> None:
+    spec = viscosity_spec(volume_fraction=0.0, temperature_c=25.0)
+    assert base_viscosity_at_temperature_cp(spec) == pytest.approx(0.889996774, abs=5e-10)
+
+
+@pytest.mark.parametrize("temperature_c", [-0.01, 99.62])
+def test_water_scenarios_reject_temperatures_outside_liquid_domain(
+    temperature_c: float,
+) -> None:
+    with pytest.raises(NanofluidInputError, match="liquid water"):
+        fluid_spec(temperature_c=temperature_c)
+    with pytest.raises(NanofluidInputError, match="liquid water"):
+        viscosity_spec(temperature_c=temperature_c)
+
+
+def test_manifest_records_temperature_and_carrier_baseline(tmp_path: Path) -> None:
+    spec = fluid_spec(temperature_c=60.0, volume_fraction=0.0, circuit_id="CIRCUIT-01")
+    batch = FluidBatch("hot", spec, "2026-01-01", age_days=180)
+    manifest = export_circuit_manifest([batch], tmp_path / "manifest.json")
+    circuit = manifest["circuits"][0]
+    assert circuit["modeled_temperature_c"] == 60.0
+    assert circuit["modeled_water_reference_conductivity_w_mk"] == pytest.approx(
+        0.651016, abs=5e-7
+    )
+    assert circuit["modeled_effective_conductivity_w_mk"] == circuit[
+        "modeled_water_reference_conductivity_w_mk"
+    ]
+
+
+def test_water_conductivity_is_used_as_both_maxwell_and_hamilton_crosser_reference() -> None:
+    warm = fluid_spec(temperature_c=60.0)
+    pure = fluid_spec(temperature_c=60.0, volume_fraction=0.0)
+    base = maxwell_effective_conductivity(pure)
+    # Independent Maxwell rearrangement: (ratio - 1) / (ratio + 2)
+    # equals volume fraction times the single-sphere contrast factor.
+    contrast = (40.0 - base) / (40.0 + 2.0 * base)
+    ratio = maxwell_effective_conductivity(warm) / base
+    assert (ratio - 1.0) / (ratio + 2.0) == pytest.approx(0.03 * contrast, abs=1e-14)
+    assert hamilton_crosser_conductivity(warm) == pytest.approx(ratio * base, abs=1e-14)
+    assert enhancement_pct(warm) == pytest.approx(100 * (ratio - 1.0))
+
+
+def test_batchelor_sphere_ratio_and_stokes_viscosity_use_same_carrier() -> None:
+    from stability_model import approximate_base_viscosity_pas
+    from viscosity_model import suspension_viscosity_ratio
+
+    cold = viscosity_spec(temperature_c=25.0, volume_fraction=0.03)
+    assert suspension_viscosity_ratio(cold) == pytest.approx(1.08058, abs=1e-12)
+    assert approximate_base_viscosity_pas(
+        stability_spec(temperature_c=25.0)
+    ) == pytest.approx(0.000889996774, abs=5e-13)
+
+
+def test_batch_half_life_retains_carrier_and_degrades_only_particle_enhancement() -> None:
+    spec = fluid_spec()
+    baseline = maxwell_effective_conductivity(fluid_spec(volume_fraction=0.0))
+    fresh = maxwell_effective_conductivity(spec)
+    half_life = FluidBatch("half-life", spec, "2026-01-01", age_days=180)
+    assert half_life.degradation_fraction() == pytest.approx(0.5)
+    assert half_life.effective_conductivity() == pytest.approx(
+        baseline + 0.8 * (fresh - baseline)
+    )

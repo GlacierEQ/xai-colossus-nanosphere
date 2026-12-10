@@ -11,7 +11,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -38,7 +38,7 @@ SHAPE_FACTOR = {
 }
 
 BASE_FLUID_CONDUCTIVITY = {
-    "water": 0.613,
+    "water": 0.606502308,  # IAPWS SR6-08(2011), 25 °C, 0.1 MPa
     "ethylene_glycol": 0.258,
     "water_eg_50_50": 0.405,
     "propylene_glycol": 0.215,
@@ -68,6 +68,35 @@ def _require_finite(name: str, value: float) -> float:
     if not math.isfinite(numeric):
         raise NanofluidInputError(f"{name} must be finite")
     return numeric
+
+
+def _water_reduced_temperature(temperature_c: float) -> float:
+    temperature = _require_finite("temperature_c", temperature_c)
+    # Stable liquid at 0.1 MPa, with the upper bound rounded down from boiling.
+    if not 0.0 <= temperature <= 99.6:
+        raise NanofluidInputError("liquid water at 0.1 MPa requires 0–99.6 °C")
+    return (temperature + 273.15) / 300.0
+
+
+def water_conductivity_w_mk(temperature_c: float) -> float:
+    """IAPWS SR6-08(2011) Eq. 8 and Table 6 at 0.1 MPa."""
+    reduced = _water_reduced_temperature(temperature_c)
+    return math.fsum(
+        coefficient * reduced**exponent
+        for coefficient, exponent in (
+            (1.6630, -1.15),
+            (-1.7781, -3.4),
+            (1.1567, -6.0),
+            (-0.432115, -7.6),
+        )
+    )
+
+
+def base_conductivity_w_mk(base_fluid: str, temperature_c: float) -> float:
+    """Return the reference for water or the declared non-water baseline."""
+    if base_fluid == "water":
+        return water_conductivity_w_mk(temperature_c)
+    return BASE_FLUID_CONDUCTIVITY[base_fluid]
 
 
 def _require_optional_identifier(name: str, value: str | None) -> None:
@@ -104,6 +133,8 @@ class NanofluidSpec:
         if particle_size <= 0.0:
             raise NanofluidInputError("particle_size_nm must be greater than zero")
         _require_finite("temperature_c", self.temperature_c)
+        if self.base_fluid == "water":
+            _water_reduced_temperature(self.temperature_c)
         _require_optional_identifier("circuit_id", self.circuit_id)
         _require_optional_identifier("batch_date", self.batch_date)
 
@@ -142,6 +173,8 @@ class FluidBatch:
     def degradation_fraction(self) -> float:
         """Scenario degradation fraction using a configured exponential half-life."""
 
+        if self.spec.volume_fraction == 0.0:
+            return 0.0
         half_life = DEGRADATION_HALFLIFE_DAYS[self.spec.nanoparticle]
         return 1.0 - math.exp(-math.log(2.0) * self.age_days / half_life)
 
@@ -149,10 +182,10 @@ class FluidBatch:
         return self.degradation_fraction() * 100.0
 
     def effective_conductivity(self) -> float:
-        modeled = maxwell_effective_conductivity(self.spec)
-        # Portfolio assumption: full modeled degradation can reduce the
-        # conductivity estimate by at most 40 percent.
-        return modeled * (1.0 - self.degradation_fraction() * 0.40)
+        baseline = base_conductivity_w_mk(self.spec.base_fluid, self.spec.temperature_c)
+        fresh = maxwell_effective_conductivity(self.spec)
+        # Aging is a scenario assumption on the particle contribution only.
+        return baseline + (fresh - baseline) * (1.0 - self.degradation_fraction() * 0.40)
 
     def needs_replacement(self, threshold_pct: float = 15.0) -> bool:
         threshold = _require_finite("threshold_pct", threshold_pct)
@@ -164,7 +197,7 @@ class FluidBatch:
 def maxwell_effective_conductivity(spec: NanofluidSpec) -> float:
     """Maxwell dilute-suspension scenario for spherical particles."""
 
-    k_f = BASE_FLUID_CONDUCTIVITY[spec.base_fluid]
+    k_f = base_conductivity_w_mk(spec.base_fluid, spec.temperature_c)
     k_p = NANOPARTICLE_CONDUCTIVITY[spec.nanoparticle]
     phi = float(spec.volume_fraction)
     denominator = k_p + 2.0 * k_f - phi * (k_p - k_f)
@@ -176,7 +209,7 @@ def maxwell_effective_conductivity(spec: NanofluidSpec) -> float:
 def hamilton_crosser_conductivity(spec: NanofluidSpec) -> float:
     """Hamilton-Crosser comparative scenario using a declared shape factor."""
 
-    k_f = BASE_FLUID_CONDUCTIVITY[spec.base_fluid]
+    k_f = base_conductivity_w_mk(spec.base_fluid, spec.temperature_c)
     k_p = NANOPARTICLE_CONDUCTIVITY[spec.nanoparticle]
     phi = float(spec.volume_fraction)
     n = SHAPE_FACTOR[spec.particle_shape]
@@ -200,7 +233,7 @@ def enhancement_pct(
         effective = hamilton_crosser_conductivity(spec)
     else:
         raise NanofluidInputError(f"unsupported conductivity model: {model}")
-    base = BASE_FLUID_CONDUCTIVITY[spec.base_fluid]
+    base = base_conductivity_w_mk(spec.base_fluid, spec.temperature_c)
     return (effective - base) / base * 100.0
 
 
@@ -275,12 +308,15 @@ def export_circuit_manifest(
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = {
         "schema": "glaciereq.nanofluid-circuit-manifest.v1",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "evidence_state": "MODELED_SCENARIO_NOT_TELEMETRY",
         "assumptions": {
             "conductivity_model": "maxwell",
             "degradation_curve": "exponential_half_life",
             "maximum_modeled_conductivity_drop_fraction": 0.40,
+            "degradation_applies_to": "particle_conductivity_enhancement",
+            "water_transport_reference": "IAPWS_SR6_08_2011_AT_0_1_MPA",
+            "other_carrier_conductivity": "fixed_scenario_baseline",
             "replacement_threshold_pct": 15.0,
         },
         "circuits": [
@@ -291,6 +327,17 @@ def export_circuit_manifest(
                 "base_fluid": batch.spec.base_fluid,
                 "volume_fraction_pct": round(batch.spec.volume_fraction * 100.0, 6),
                 "particle_size_nm": float(batch.spec.particle_size_nm),
+                "modeled_temperature_c": float(batch.spec.temperature_c),
+                "modeled_base_fluid_conductivity_w_mk": round(
+                    base_conductivity_w_mk(batch.spec.base_fluid, batch.spec.temperature_c), 6
+                ),
+                **(
+                    {"modeled_water_reference_conductivity_w_mk": round(
+                        water_conductivity_w_mk(batch.spec.temperature_c), 6
+                    )}
+                    if batch.spec.base_fluid == "water"
+                    else {}
+                ),
                 "modeled_effective_conductivity_w_mk": round(
                     batch.effective_conductivity(), 6
                 ),

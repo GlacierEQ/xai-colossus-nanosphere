@@ -14,7 +14,7 @@ from nanosphere_model import (
     NANOPARTICLE_CONDUCTIVITY,
     NanofluidInputError,
 )
-
+from viscosity_model import carrier_viscosity_cp
 
 PARTICLE_DENSITY_KG_M3 = {
     "Al2O3": 3970.0,
@@ -102,24 +102,8 @@ class StabilityResult:
 
 
 def approximate_base_viscosity_pas(spec: StabilitySpec) -> float:
-    """Return a simple temperature-adjusted viscosity assumption for settling."""
-
-    base_at_25 = {
-        "water": 0.00089,
-        "ethylene_glycol": 0.0161,
-        "water_eg_50_50": 0.0034,
-        "propylene_glycol": 0.0520,
-        "engine_oil": 0.0860,
-    }[spec.base_fluid]
-    sensitivity = {
-        "water": 0.020,
-        "ethylene_glycol": 0.035,
-        "water_eg_50_50": 0.027,
-        "propylene_glycol": 0.045,
-        "engine_oil": 0.060,
-    }[spec.base_fluid]
-    factor = max(0.35, 1.0 - sensitivity * (spec.temperature_c - 25.0))
-    return base_at_25 * factor
+    """Return the same carrier viscosity used by the suspension model."""
+    return carrier_viscosity_cp(spec.base_fluid, spec.temperature_c) * 1e-3
 
 
 def stokes_settling_velocity(spec: StabilitySpec) -> float:

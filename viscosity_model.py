@@ -9,8 +9,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from nanosphere_model import NanofluidInputError
-
+from nanosphere_model import NanofluidInputError, _water_reduced_temperature
 
 BASE_VISCOSITY_CP = {
     "water": 0.89,
@@ -21,7 +20,6 @@ BASE_VISCOSITY_CP = {
 }
 
 TEMP_SENSITIVITY = {
-    "water": 0.020,
     "ethylene_glycol": 0.035,
     "water_eg_50_50": 0.027,
     "propylene_glycol": 0.045,
@@ -63,6 +61,8 @@ class ViscositySpec:
         if not 0.0 <= phi <= 0.10:
             raise NanofluidInputError("volume_fraction must be between 0.0 and 0.10")
         _finite("temperature_c", self.temperature_c)
+        if self.base_fluid == "water":
+            _water_reduced_temperature(self.temperature_c)
         shape = _finite("particle_shape_factor", self.particle_shape_factor)
         if shape <= 0.0:
             raise NanofluidInputError("particle_shape_factor must be greater than zero")
@@ -85,15 +85,34 @@ class ViscosityResult:
     warning: str | None = None
 
 
-def base_viscosity_at_temperature_cp(spec: ViscositySpec) -> float:
-    base_25 = BASE_VISCOSITY_CP[spec.base_fluid]
-    sensitivity = TEMP_SENSITIVITY[spec.base_fluid]
-    factor = max(0.35, 1.0 - sensitivity * (spec.temperature_c - 25.0))
+def carrier_viscosity_cp(base_fluid: str, temperature_c: float) -> float:
+    """Return IAPWS water viscosity or the declared non-water assumption."""
+    if base_fluid == "water":
+        reduced = _water_reduced_temperature(temperature_c)
+        # IAPWS SR6-08(2011) Eq. 7 and Table 5 give micro-Pa·s.
+        return math.fsum(
+            coefficient * reduced**exponent
+            for coefficient, exponent in (
+                (280.68, -1.9),
+                (511.45, -7.7),
+                (61.131, -19.6),
+                (0.45903, -40.0),
+            )
+        ) * 1e-3
+    base_25 = BASE_VISCOSITY_CP[base_fluid]
+    sensitivity = TEMP_SENSITIVITY[base_fluid]
+    factor = max(0.35, 1.0 - sensitivity * (temperature_c - 25.0))
     return base_25 * factor
+
+
+def base_viscosity_at_temperature_cp(spec: ViscositySpec) -> float:
+    return carrier_viscosity_cp(spec.base_fluid, spec.temperature_c)
 
 
 def suspension_viscosity_ratio(spec: ViscositySpec) -> float:
     effective_phi = spec.volume_fraction * spec.particle_shape_factor
+    if effective_phi >= 1.0:
+        return MAX_VISCOSITY_RATIO[spec.base_fluid]
     raw_ratio = 1.0 + 2.5 * effective_phi + 6.2 * effective_phi**2
     return min(raw_ratio, MAX_VISCOSITY_RATIO[spec.base_fluid])
 

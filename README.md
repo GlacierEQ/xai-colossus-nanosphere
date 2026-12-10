@@ -14,7 +14,7 @@ This repository is **not affiliated with xAI**, does not use proprietary xAI dat
 - Maxwell dilute-suspension conductivity scenarios;
 - Hamilton-Crosser comparative shape scenarios;
 - explicit model selection that fails closed on unknown values;
-- exponential half-life degradation assumptions;
+- exponential half-life aging applied to modeled particle conductivity enhancement;
 - deterministic lowest-concentration blend search;
 - atomic, versioned circuit-manifest export;
 - explicit separation between modeled and measured conductivity.
@@ -35,7 +35,7 @@ This repository is **not affiliated with xAI**, does not use proprietary xAI dat
 [`viscosity_model.py`](viscosity_model.py) provides:
 
 - validated base-fluid, concentration, temperature, and shape inputs;
-- a temperature-adjusted base-viscosity assumption;
+- IAPWS liquid-water viscosity and temperature-adjusted assumptions for other carriers;
 - Einstein-Batchelor suspension-ratio scenarios;
 - a viscosity-ratio cap by fluid class;
 - pump-penalty comparison against the same modeled base fluid at the same temperature;
@@ -123,13 +123,39 @@ validated scenario inputs
         │     └── Stokes settling estimate
         │
         ├── viscosity model
-        │     ├── temperature-adjusted base assumption
+        │     ├── IAPWS water viscosity or declared non-water assumption
         │     ├── Einstein-Batchelor ratio
         │     └── comparative pump penalty
         │
         └── versioned modeled manifest
               evidence_state = MODELED_SCENARIO_NOT_TELEMETRY
 ```
+
+## Scientific reference checks
+
+Water conductivity and dynamic viscosity use equations 8 and 7 of
+[IAPWS SR6-08(2011)](https://iapws.org/technical-guidance/release/LiquidWater)
+at 0.1 MPa. The scenario covers 0–99.6 °C, inside the stable liquid interval
+used here. At 25 °C, the public model reproduces the Table 8 verification
+values of 0.606502308 W/(m·K) and 0.889996774 mPa·s. A centipoise equals a
+millipascal-second. The Stokes estimate uses the same viscosity converted
+to Pa·s. Non-water carriers retain their documented scenario assumptions.
+
+The spherical conductivity test checks the rearranged Maxwell contrast
+relation in the [INPBE conductivity paper, Eq. 1](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=902860).
+Hamilton-Crosser reduces to Maxwell for a sphere. These models assume
+effective-medium behavior. The declared particle properties and shape factors
+are scenario inputs. Concentrations through 10 vol% are allowed for comparison,
+with no general accuracy claim at that upper limit.
+
+At 3 vol%, the spherical viscosity ratio is 1.08058 under
+[Batchelor’s dilute, Brownian sphere model](https://doi.org/10.1017/S0022112077001062).
+The [INPBE rheology study, Table 1](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=904595)
+reported central values of 0.24 Pa·s for nominal 3 vol% alumina in a specific
+PAO/surfactant mixture and 0.14 Pa·s for its carrier, a ratio of about 1.71.
+That discrepancy illustrates the limits of using the idealized ratio for
+a specific formulation. Non-spherical shape multipliers, viscosity caps,
+pump-penalty exponent, and age-loss constants remain scenario assumptions.
 
 ## Evidence and assumption boundary
 
@@ -160,6 +186,7 @@ validated scenario inputs
 - explicit `MODELED_SCENARIO_NOT_TELEMETRY` state;
 - recorded assumptions;
 - sorted batch records;
+- modeled temperature, carrier conductivity, and a same-temperature water reference for water-carrier rows;
 - separate modeled and measured conductivity fields;
 - atomic file replacement.
 
