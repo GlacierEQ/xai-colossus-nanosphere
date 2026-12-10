@@ -1,10 +1,7 @@
-"""Promotion authority — short-lived HMAC grant for PROMOTED gate.
+"""Proof-bound grant verification with an explicitly supplied operator key.
 
-Independent reference. Not Helix; local operator authority for this leaf.
-
-Auditors re-verify grants with LOCAL_OPERATOR_SECRET and
-scripts/verify_promotion_grant.py against machine/promotion_authority.json
-bound to machine/proof_receipt.json digest + source_sha.
+The repository's historical local authority is retired. This module does
+not derive operator authority from any checked-in receipt or configuration.
 """
 from __future__ import annotations
 
@@ -13,10 +10,7 @@ import hmac
 import json
 import time
 from dataclasses import dataclass
-
-
-# Reference local operator secret (NOT production). Documented for re-verification.
-LOCAL_OPERATOR_SECRET = b"glaciereq-local-operator-promotion-authority-v1"
+from pathlib import Path
 
 
 def _digest(obj: object) -> str:
@@ -80,9 +74,9 @@ class PromotionAuthority:
 
 def verify_bound_grant(
     grant_dict: dict,
-    proof_receipt_path: str | bytes | "Path",
+    proof_receipt_path: str | Path,
     *,
-    secret: bytes = LOCAL_OPERATOR_SECRET,
+    secret: bytes | None = None,
     now: float | None = None,
 ) -> tuple[bool, str | None]:
     """Verify a machine/promotion_authority.json grant against a proof receipt file.
@@ -93,15 +87,24 @@ def verify_bound_grant(
       3) HMAC verify with operator secret
     Fail-closed on any mismatch.
     """
-    from pathlib import Path as _P
-    path = _P(proof_receipt_path)
-    if not path.is_file():
+    if not isinstance(grant_dict, dict):
+        return False, "GRANT_MALFORMED"
+    if grant_dict.get("status") == "RETIRED":
+        return False, "AUTHORITY_RETIRED"
+    if not secret:
+        return False, "OPERATOR_SECRET_REQUIRED"
+    try:
+        proof_bytes = Path(proof_receipt_path).read_bytes()
+    except FileNotFoundError:
         return False, "PROOF_RECEIPT_MISSING"
-    proof_bytes = path.read_bytes()
+    except OSError:
+        return False, "PROOF_RECEIPT_UNREADABLE"
     file_digest = hashlib.sha256(proof_bytes).hexdigest()
     try:
         proof = json.loads(proof_bytes.decode())
-    except Exception:
+    except (UnicodeDecodeError, ValueError):
+        return False, "PROOF_RECEIPT_INVALID_JSON"
+    if not isinstance(proof, dict):
         return False, "PROOF_RECEIPT_INVALID_JSON"
     if grant_dict.get("proof_receipt_digest") != file_digest:
         return False, "PROOF_DIGEST_MISMATCH"
@@ -111,5 +114,4 @@ def verify_bound_grant(
         grant = PromotionGrant.from_dict(grant_dict)
     except Exception:
         return False, "GRANT_MALFORMED"
-    auth = PromotionAuthority(secret, ttl_s=max(1.0, float(grant.not_after) - (now or time.time()) + 1.0))
-    return auth.verify(grant, now=now)
+    return PromotionAuthority(secret).verify(grant, now=now)

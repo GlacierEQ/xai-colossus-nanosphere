@@ -1,8 +1,8 @@
 from __future__ import annotations
-import hashlib, json, unittest
+import hashlib, json, secrets, unittest
 from pathlib import Path
 from src.promotion_authority import (
-    LOCAL_OPERATOR_SECRET, PromotionAuthority, verify_bound_grant,
+    PromotionAuthority, verify_bound_grant,
 )
 ROOT = Path(__file__).resolve().parents[1]
 class PromotionAuthTests(unittest.TestCase):
@@ -17,17 +17,34 @@ class PromotionAuthTests(unittest.TestCase):
         ok, r = a.verify(g, now=2000.0)
         self.assertFalse(ok)
         self.assertEqual(r, "GRANT_EXPIRED")
-    def test_real_machine_grant_verifies_against_proof_receipt(self):
-        grant_path = ROOT / "machine" / "promotion_authority.json"
-        proof_path = ROOT / "machine" / "proof_receipt.json"
-        if not grant_path.is_file() or not proof_path.is_file():
-            self.skipTest("receipts not yet bound")
-        grant = json.loads(grant_path.read_text())
-        proof = json.loads(proof_path.read_text())
-        file_digest = hashlib.sha256(proof_path.read_bytes()).hexdigest()
-        self.assertEqual(grant["proof_receipt_digest"], file_digest)
-        self.assertEqual(grant["source_sha"], proof["source_sha"])
-        ok, reason = verify_bound_grant(grant, proof_path, secret=LOCAL_OPERATOR_SECRET)
-        self.assertTrue(ok, reason)
+    def test_repository_records_do_not_claim_historical_promotion(self):
+        grant = json.loads((ROOT / "machine" / "promotion_authority.json").read_text())
+        state = json.loads((ROOT / "machine" / "excellence-state.json").read_text())
+        self.assertEqual(grant["status"], "RETIRED")
+        self.assertIs(grant["authoritative"], False)
+        self.assertEqual(state["principal_state"], "FUNCTIONAL_CRYSTALLIZATION_CANDIDATE")
+        self.assertEqual(state["state"], state["principal_state"])
+        self.assertIs(state["gates"]["proof_receipt_bound_to_sha"], False)
+        self.assertEqual(state["gates"]["AUTHORITY_BOUND"]["status"], "RETIRED")
+        self.assertEqual(
+            verify_bound_grant(grant, ROOT / "machine" / "proof_receipt.json"),
+            (False, "AUTHORITY_RETIRED"),
+        )
+
+    def test_bound_verification_requires_external_authority(self):
+        from dataclasses import asdict
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as temp:
+            receipt = Path(temp) / "receipt.json"
+            receipt.write_text(json.dumps({"source_sha": "source-a"}))
+            digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+            key = secrets.token_bytes(32)
+            grant = asdict(PromotionAuthority(key).issue("GlacierEQ/test", "source-a", digest))
+            self.assertEqual(verify_bound_grant(grant, receipt), (False, "OPERATOR_SECRET_REQUIRED"))
+            self.assertEqual(verify_bound_grant(grant, receipt, secret=key), (True, None))
+            receipt.write_text(json.dumps({"source_sha": "source-b"}))
+            self.assertEqual(verify_bound_grant(grant, receipt, secret=key), (False, "PROOF_DIGEST_MISMATCH"))
+
 if __name__ == "__main__":
     unittest.main()
